@@ -21,6 +21,7 @@ class GuiRegressionTests(unittest.TestCase):
         self.env.start()
         config = GuitarConfig.default()
         config.name = "Restored Custom Guitar"
+        config.body_style = "telecaster"
         config.notes = "This restored profile must be preserved."
         config.pickups[0].kind = "p90"
         config.validate()
@@ -49,6 +50,7 @@ class GuiRegressionTests(unittest.TestCase):
     def test_restored_profile_is_the_setup_draft(self):
         expected = self.app.current_config.to_dict()
         self.assertEqual(expected["name"], "Restored Custom Guitar")
+        self.assertEqual(expected["body_style"], "telecaster")
         self.assertEqual(self.app.pages["setup"].collect_config().to_dict(), expected)
         self.app.prepare_for_tests()
         self.assertEqual(self.app.current_config.to_dict(), expected)

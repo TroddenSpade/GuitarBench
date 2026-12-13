@@ -14,6 +14,19 @@ if TYPE_CHECKING:  # Avoid a runtime import cycle with models.py.
     from .models import SelectorPosition
 
 
+BODY_STYLES: dict[str, str] = {
+    "les_paul": "Les Paul",
+    "telecaster": "Telecaster",
+    "sg": "SG",
+    "jazzmaster": "Jazzmaster",
+    "stratocaster": "Stratocaster",
+}
+
+
+def body_style_label(body_style: str) -> str:
+    return BODY_STYLES.get(body_style, BODY_STYLES["les_paul"])
+
+
 PICKUP_CATALOG: dict[str, dict[str, Any]] = {
     "single_coil": {
         "label": "Single Coil",
@@ -368,8 +381,10 @@ def generate_selector_dicts(
 
 
 __all__ = [
+    "BODY_STYLES",
     "PICKUP_CATALOG",
     "PICKUP_POSITION_LABELS",
+    "body_style_label",
     "coil_splittable_kinds",
     "display_label",
     "generate_selector_dicts",

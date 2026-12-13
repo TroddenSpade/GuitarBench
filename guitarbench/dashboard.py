@@ -156,7 +156,7 @@ class DashboardPage(ttk.Frame):
     def refresh(self):
         config = self.controller.current_config
         session = self.controller.session
-        self.diagram.set_pickups([pickup.kind for pickup in config.pickups])
+        self.diagram.set_pickups([pickup.kind for pickup in config.pickups], config.body_style)
         display_name = config.name if len(config.name) <= 38 else config.name[:37].rstrip() + "..."
         self.hero_title.set(f"Validate “{display_name}” one control at a time.")
         counts = session.status_counts()

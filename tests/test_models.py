@@ -1,6 +1,6 @@
 import unittest
 
-from guitarbench.catalog import generate_selector_map, pickup_positions, selector_combinations
+from guitarbench.catalog import BODY_STYLES, generate_selector_map, pickup_positions, selector_combinations
 from guitarbench.models import GuitarConfig, PickupConfig, SelectorPosition
 
 
@@ -63,6 +63,24 @@ class ModelTests(unittest.TestCase):
         config.selector_map[1] = SelectorPosition("Custom Both", ["neck", "bridge"])
         value = config.to_dict()
         self.assertEqual(GuitarConfig.from_dict(value).selector_map[1].active_pickups, ["neck", "bridge"])
+
+    def test_legacy_positional_constructor_is_preserved(self):
+        config = GuitarConfig("Legacy", [], 3, []).validate()
+        self.assertEqual(config.name, "Legacy")
+        self.assertEqual(config.selector_positions, 3)
+        self.assertEqual(config.body_style, "les_paul")
+        self.assertEqual(len(config.pickups), 2)
+
+    def test_body_style_roundtrip_and_repair(self):
+        for style in BODY_STYLES:
+            with self.subTest(style=style):
+                config = GuitarConfig.default()
+                config.body_style = style
+                encoded = config.to_dict()
+                self.assertEqual(encoded["body_style"], style)
+                self.assertEqual(GuitarConfig.from_dict(encoded).body_style, style)
+        repaired = GuitarConfig.from_dict({"body_style": "not-a-guitar"})
+        self.assertEqual(repaired.body_style, "les_paul")
 
 
 if __name__ == "__main__":

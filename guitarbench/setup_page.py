@@ -26,6 +26,8 @@ class SetupPage(ttk.Frame):
             "Per-pickup switches": "individual",
         }
         self._split_label_by_value = {value: key for key, value in self._split_by_label.items()}
+        self._body_by_label = {label: key for key, label in catalog.BODY_STYLES.items()}
+        self._body_label_by_value = {key: label for key, label in catalog.BODY_STYLES.items()}
 
         PageHeader(
             self,
@@ -65,6 +67,19 @@ class SetupPage(ttk.Frame):
         self.selector_combo = ttk.Combobox(layout_row, textvariable=self.selector_var, values=("0", "1", "2", "3", "4", "5", "6"), state="readonly", width=4)
         self.selector_combo.pack(side="left", padx=(7, 8))
         ttk.Button(layout_row, text="Apply layout", command=self.apply_layout).pack(side="left")
+        body_row = ttk.Frame(left, style="Panel.TFrame")
+        body_row.pack(fill="x", pady=(9, 0))
+        ttk.Label(body_row, text="Body style", style="Panel.TLabel").pack(side="left")
+        self.body_var = tk.StringVar(value=self._body_label_by_value[self._config.body_style])
+        self.body_combo = ttk.Combobox(
+            body_row,
+            textvariable=self.body_var,
+            values=tuple(catalog.BODY_STYLES.values()),
+            state="readonly",
+            width=20,
+        )
+        self.body_combo.pack(side="left", padx=(7, 0))
+        self.body_combo.bind("<<ComboboxSelected>>", self._body_style_changed)
         ttk.Label(left, text="Applying a new layout rebuilds the selector map. Pickup kinds and routing can then be edited below.", style="PanelMuted.TLabel", wraplength=520).pack(anchor="w", pady=(9, 0))
 
         diagram_card = ttk.Frame(identity, style="Panel.TFrame", width=355)
@@ -178,6 +193,7 @@ class SetupPage(ttk.Frame):
     def set_config(self, config: GuitarConfig, update_controller: bool = True):
         self._config = config.validate()
         self.name_var.set(self._config.name)
+        self.body_var.set(self._body_label_by_value.get(self._config.body_style, "Les Paul"))
         self.count_var.set(str(len(self._config.pickups)))
         self.selector_var.set(str(self._config.selector_positions))
         self.master_volume_var.set(self._config.master_volume)
@@ -191,7 +207,10 @@ class SetupPage(ttk.Frame):
         self.series_var.set(self._config.series_parallel_switch)
         self._build_pickup_rows(self._config.pickups)
         self._build_selector_rows(self._config.selector_map, self._config.pickups)
-        self.diagram.set_pickups([pickup.kind for pickup in self._config.pickups])
+        self.diagram.set_pickups(
+            [pickup.kind for pickup in self._config.pickups],
+            self._body_by_label.get(self.body_var.get(), "les_paul"),
+        )
         self.notes_text.delete("1.0", "end")
         self.notes_text.insert("1.0", self._config.notes)
         self.refresh_saved()
@@ -202,6 +221,12 @@ class SetupPage(ttk.Frame):
             pass
         if update_controller:
             self.controller.set_config(self._config)
+
+    def _body_style_changed(self, _event=None):
+        self.diagram.set_pickups(
+            [pickup.kind for pickup in self._draft_pickups()],
+            self._body_by_label.get(self.body_var.get(), "les_paul"),
+        )
 
     def _build_pickup_rows(self, pickups: list[PickupConfig]):
         for row in self._pickup_rows:
@@ -227,7 +252,10 @@ class SetupPage(ttk.Frame):
                 props = catalog.pickup_properties(kind)
                 coil = "Dual coil - splittable" if props.get("coil_splittable") else "Single element"
                 label.configure(text=coil)
-                self.diagram.set_pickups([self._kind_by_label.get(row["kind_var"].get(), "other") for row in self._pickup_rows])
+                self.diagram.set_pickups(
+                    [self._kind_by_label.get(row["kind_var"].get(), "other") for row in self._pickup_rows],
+                    self._body_by_label.get(self.body_var.get(), "les_paul"),
+                )
 
             kind_combo.bind("<<ComboboxSelected>>", update_kind)
             update_kind()
@@ -269,6 +297,7 @@ class SetupPage(ttk.Frame):
                 selectors.append(generated[index])
         config = GuitarConfig(
             name=self.name_var.get().strip() or "Untitled Guitar",
+            body_style=self._body_by_label.get(self.body_var.get(), "les_paul"),
             pickups=pickups,
             selector_positions=selector_positions,
             selector_map=selectors,
@@ -284,7 +313,10 @@ class SetupPage(ttk.Frame):
             notes=self.notes_text.get("1.0", "end").strip(),
         ).validate()
         self._config = config
-        self.diagram.set_pickups([pickup.kind for pickup in config.pickups])
+        self.diagram.set_pickups(
+            [pickup.kind for pickup in config.pickups],
+            self._body_by_label.get(self.body_var.get(), "les_paul"),
+        )
         if notify:
             self.controller.set_config(config)
         return config

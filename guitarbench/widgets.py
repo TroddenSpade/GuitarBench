@@ -372,6 +372,7 @@ class GuitarDiagram(tk.Canvas):
         self._bg = bg or COLORS["panel"]
         super().__init__(master, height=height, bg=self._bg, highlightthickness=0, bd=0, **kwargs)
         self._kinds: list[str] = []
+        self._body_style = "les_paul"
         self._photo = None
         self._pending_redraw: str | None = None
         self.bind("<Configure>", self._schedule_redraw)
@@ -381,15 +382,16 @@ class GuitarDiagram(tk.Canvas):
             self.after_cancel(self._pending_redraw)
         self._pending_redraw = self.after(35, self.redraw)
 
-    def set_pickups(self, kinds: list[str]):
+    def set_pickups(self, kinds: list[str], body_style: str = "les_paul"):
         self._kinds = list(kinds)
+        self._body_style = body_style
         self.redraw()
 
     def redraw(self):
         self._pending_redraw = None
         width = max(280, self.winfo_width())
         height = max(140, self.winfo_height())
-        image = render_guitar(width, height, self._kinds, self._bg)
+        image = render_guitar(width, height, self._kinds, self._bg, self._body_style)
         # Tk reads PNG data natively. Avoid Pillow's ImageTk C bridge here:
         # it is not compatible with every supported Linux Tcl/Tk runtime.
         buffer = BytesIO()

@@ -95,6 +95,9 @@ class GuitarConfig:
     series_parallel_switch: bool = False
     notes: str = ""
     version: int = 1
+    # Appended after all original fields so legacy positional constructors
+    # keep the same meaning. Prefer keywords in application code.
+    body_style: str = "les_paul"
 
     def pickup(self, pickup_id: str) -> PickupConfig | None:
         for pickup in self.pickups:
@@ -135,6 +138,8 @@ class GuitarConfig:
         IDs and a selector map of the configured length.
         """
         self.name = str(self.name or "").strip() or "Untitled Guitar"
+        if self.body_style not in catalog.BODY_STYLES:
+            self.body_style = "les_paul"
         count = max(1, min(4, len(self.pickups) or 2))
         positions = catalog.pickup_positions(count)
         while len(self.pickups) < count:
@@ -211,6 +216,7 @@ class GuitarConfig:
         return {
             "version": 1,
             "name": self.name,
+            "body_style": self.body_style,
             "pickups": [pickup.to_dict() for pickup in self.pickups],
             "selector_positions": self.selector_positions,
             "selector_map": [position.to_dict() for position in self.selector_map],
@@ -238,6 +244,7 @@ class GuitarConfig:
             selector_value = []
         config = cls(
             name=str(value.get("name") or "Imported Guitar"),
+            body_style=str(value.get("body_style", "les_paul")),
             pickups=[PickupConfig.from_dict(item) for item in pickups_value if isinstance(item, dict)],
             selector_positions=value.get("selector_positions", value.get("selector", 0)),
             selector_map=[SelectorPosition.from_dict(item) for item in selector_value if isinstance(item, dict)],

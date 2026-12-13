@@ -8,7 +8,7 @@ It includes a deterministic **Demo Guitar** input, so the complete interface, te
 
 ## The workbench interface
 
-The desktop UI is styled like an analog guitar repair bench: dark lacquered panels, mahogany grain, aged brass rules, cream service-sheet readouts, a VU-style input meter, and an oscilloscope trace. Supersampled single-cutaway instrument illustrations update with the configured pickup layout, while the plan, measurements, and reports remain the same data-driven views used by the validators.
+The desktop UI is styled like an analog guitar repair bench: dark lacquered panels, mahogany grain, aged brass rules, cream service-sheet readouts, a VU-style input meter, and an oscilloscope trace. Supersampled instrument illustrations update with the configured pickup layout, and the body preview can be set to Les Paul, Telecaster, SG, Jazzmaster, or Stratocaster. The plan, measurements, and reports remain the same data-driven views used by the validators.
 
 The original pick/strings/waveform brand assets are in `assets/guitarbench-logo.png` (horizontal logo), `assets/guitarbench-mark.png` (sidebar mark), `assets/guitarbench.png` (application icon), and `assets/guitarbench.ico` (Windows icon).
 
