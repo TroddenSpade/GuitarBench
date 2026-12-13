@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "guitarbench"
+version = "1.0.0"
+description = "Guided desktop validation for guitar pickups and electronics"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "sounddevice>=0.4.6",
+  "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = ["pyinstaller>=6.0"]
+
+[project.gui-scripts]
+guitarbench = "guitarbench.app:main"
+
+[tool.setuptools.packages.find]
+include = ["guitarbench*", "assets"]
+
+[tool.setuptools.package-data]
+assets = [
+  "*",
+  "tk-linux-x86_64/*",
+  "tk-linux-x86_64/*/*",
+  "tk-linux-x86_64/*/*/*",
+  "tk-linux-x86_64/*/*/*/*",
+]
+
+[tool.pyinstaller]
+# The build.py launcher supplies platform-specific options.
