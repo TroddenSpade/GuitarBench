@@ -6,8 +6,12 @@ from queue import Empty, Queue
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
+import wave
 
+import numpy as np
+
+from .analysis import average_captures
 from . import theme
 from .theme import COLORS
 from .validators import STATUS_LABELS, TestDefinition, TestResult
@@ -45,6 +49,10 @@ class BenchPage(ttk.Frame):
         header_actions.grid(row=0, column=1, sticky="e")
         self.run_all_button = ttk.Button(header_actions, text="Run full bench", style="Accent.TButton", command=self.run_all)
         self.run_all_button.pack(side="left")
+        self.baseline_button = ttk.Button(header_actions, text="Save baseline", command=self.save_baseline)
+        self.baseline_button.pack(side="left", padx=(7, 0))
+        self.readout_button = ttk.Button(header_actions, text="Build live readout", command=self.build_readout)
+        self.readout_button.pack(side="left", padx=(7, 0))
         self.stop_header_button = ttk.Button(header_actions, text="Stop", command=self.stop_run)
         self.stop_header_button.pack(side="left", padx=(7, 0))
 
@@ -160,6 +168,8 @@ class BenchPage(ttk.Frame):
         self.capture_button.pack(side="left")
         self.skip_button = ttk.Button(actions, text="Skip test", command=self.skip)
         self.skip_button.pack(side="left", padx=(7, 0))
+        self.wav_button = ttk.Button(actions, text="Save WAV...", command=self.save_wav)
+        self.wav_button.pack(side="left", padx=(7, 0))
         self.stop_button = ttk.Button(actions, text="Stop", command=self.stop_run)
         self.stop_button.pack(side="left", padx=(7, 0))
 
@@ -223,6 +233,12 @@ class BenchPage(ttk.Frame):
             return
         selection = self.tree.selection()
         if not selection or selection[0] not in self._test_by_item:
+            return
+        if selection[0] == self._selected_test_id:
+            # A TreeviewSelect event can be queued by the programmatic
+            # re-selection inside refresh_plan().  Ignore it: the selected test
+            # has not changed, so it must not replace the current review /
+            # instruction panel or disable the Continue button.
             return
         self._selected_test_id = selection[0]
         current = self.controller.session.current_test
@@ -346,15 +362,24 @@ class BenchPage(ttk.Frame):
     def _set_buttons(self, mode: str):
         active = mode == "active"
         if self._pending_advance:
-            self.capture_button.configure(text="Continue ->", state="normal" if active and not self._capturing else "disabled")
+            # Continue belongs to the active run, not to whichever plan row is
+            # being previewed.  Keep it usable while a result is under review.
+            self.capture_button.configure(
+                text="Continue ->",
+                state="normal" if not self._worker_active() else "disabled",
+            )
             self.skip_button.configure(state="disabled")
         else:
             self.capture_button.configure(text="Capture sample", state="normal" if active and not self._capturing else "disabled")
             self.skip_button.configure(state="normal" if active and not self._capturing else "disabled")
         self.stop_button.configure(state="normal" if active else "disabled")
+        self.wav_button.configure(state="normal" if self._last_capture is not None and not self._capturing else "disabled")
         self.stop_header_button.configure(state="normal" if active else "disabled")
         self.start_button.configure(state="normal" if mode in {"idle", "result", "finished"} and not self._worker_active() else "disabled")
         self.run_all_button.configure(state="disabled" if self._worker_active() else "normal")
+        has_results = bool(self.controller.session.results)
+        self.baseline_button.configure(state="normal" if has_results and not self._worker_active() else "disabled")
+        self.readout_button.configure(state="normal" if has_results and not self._worker_active() else "disabled")
         device = self.controller.audio.connected_device
         self.connection_hint.configure(text=("Demo input" if device.is_demo else "Hardware input") if device else "No input")
 
@@ -380,6 +405,9 @@ class BenchPage(ttk.Frame):
         if device is None:
             messagebox.showwarning("No input", "Connect an audio input in the sidebar before capturing.")
             return
+        live = self.controller.pages.get("live") if hasattr(self.controller, "pages") else None
+        if live is not None and getattr(live, "_running", False):
+            live.stop()
         self._pending_advance = False
         first = session.start(
             ids,
@@ -440,14 +468,43 @@ class BenchPage(ttk.Frame):
     def _capture_worker(self, generation: int, duration: float, action: dict):
         try:
             last = [0.0]
+            last_preview = [0.0]
+            takes = max(1, int(getattr(self.controller.settings, "capture_takes", 1)))
+            rate = self.controller.audio.active_sample_rate or 44100
+            window = max(1024, int(rate))  # ~1 s of recent audio shown live
+            rolling = [np.zeros(0, dtype=np.float64)]
 
-            def progress(fraction: float, dbfs: float):
+            def progress(fraction: float, dbfs: float, take: int = 0):
                 now = time.monotonic()
+                overall = (take + fraction) / takes
                 if now - last[0] >= 0.06 or fraction >= 1.0:
                     last[0] = now
-                    self._capture_queue.put(("progress", generation, fraction, dbfs))
+                    self._capture_queue.put(("progress", generation, overall, dbfs))
 
-            capture = self.controller.audio.record(duration, action, progress=progress)
+            def preview(chunk):
+                data = np.asarray(chunk, dtype=np.float64)
+                if data.size == 0:
+                    return
+                rolling[0] = np.concatenate((rolling[0], data))[-window:]
+                now = time.monotonic()
+                if now - last_preview[0] < 0.08:
+                    return
+                last_preview[0] = now
+                buffer = rolling[0]
+                step = max(1, buffer.size // 3000)
+                self._capture_queue.put(("preview", generation, buffer[::step]))
+
+            captures = []
+            for take in range(takes):
+                captures.append(
+                    self.controller.audio.record(
+                        duration,
+                        action,
+                        progress=lambda f, d, t=take: progress(f, d, t),
+                        preview=preview,
+                    )
+                )
+            capture = average_captures(captures, action) if takes > 1 else captures[0]
             self._capture_queue.put(("done", generation, capture))
         except Exception as exc:
             self._capture_queue.put(("error", generation, str(exc)))
@@ -465,6 +522,8 @@ class BenchPage(ttk.Frame):
                     continue
                 if kind == "progress":
                     self.meter.set(progress=message[2], dbfs=message[3])
+                elif kind == "preview":
+                    self.scope.set_samples(message[2])
                 elif kind == "done":
                     self._capture_done(message[2])
                     return
@@ -547,6 +606,63 @@ class BenchPage(ttk.Frame):
             self._show_finished()
         else:
             self._show_idle()
+
+    def save_baseline(self):
+        results = self.controller.session.ordered_results()
+        if not results:
+            messagebox.showinfo("No results", "Run at least one test before saving a baseline.")
+            return
+        if not messagebox.askyesno(
+            "Save this run as the baseline?",
+            "This stores the measured values for the current guitar profile. "
+            "A later run can then be compared against it. Existing baseline values for this profile are replaced.",
+        ):
+            return
+        try:
+            self.controller.save_baseline()
+        except Exception as exc:
+            messagebox.showerror("Could not save baseline", str(exc))
+
+    def build_readout(self):
+        if not messagebox.askyesno(
+            "Build the live readout?",
+            "This learns a per-profile model from the current run so the Live monitor can estimate "
+            "the pickup, VariCoil, tone, and volume. It is descriptive only; the bench verdict stays "
+            "authoritative. Rebuild it whenever the guitar changes.",
+        ):
+            return
+        try:
+            self.controller.build_readout_model()
+        except Exception as exc:
+            messagebox.showerror("Could not build the readout model", str(exc))
+
+    def save_wav(self):
+        capture = self._last_capture
+        if capture is None:
+            messagebox.showinfo("No capture", "Capture a sample before exporting audio.")
+            return
+        device_name = self.controller.device_display_name()
+        safe = "".join(character if character.isalnum() or character in "._-" else "-" for character in device_name).strip("-")
+        path = filedialog.asksaveasfilename(
+            title="Save the last capture as WAV",
+            defaultextension=".wav",
+            initialfile=f"guitarbench-{safe or 'capture'}.wav",
+            filetypes=[("WAV audio", "*.wav")],
+        )
+        if not path:
+            return
+        samples = np.nan_to_num(np.asarray(capture.samples, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+        pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+        try:
+            with wave.open(path, "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(int(capture.sample_rate))
+                handle.writeframes(pcm.tobytes())
+        except Exception as exc:
+            messagebox.showerror("Could not save WAV", str(exc))
+            return
+        messagebox.showinfo("Capture saved", f"Mono 16-bit WAV saved to:\n{path}")
 
     def skip(self):
         if self._capturing:

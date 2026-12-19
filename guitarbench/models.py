@@ -9,6 +9,8 @@ from . import catalog
 
 
 COIL_SPLIT_MODES = ("none", "global", "individual")
+VARICOIL_SCOPES = ("shared", "per_pickup")
+VARICOIL_ZERO_ENDS = ("humbucker", "split")
 
 
 @dataclass
@@ -17,6 +19,9 @@ class PickupConfig:
     position: str
     kind: str = "humbucker"
     dc_resistance: float | None = None
+    # DC resistance measured with the coil split / varicoil in its split
+    # position.  Optional; used to prove that one coil is really disconnected.
+    dc_resistance_split: float | None = None
 
     @property
     def label(self) -> str:
@@ -36,22 +41,26 @@ class PickupConfig:
             "position": self.position,
             "kind": self.kind,
             "dc_resistance": self.dc_resistance,
+            "dc_resistance_split": self.dc_resistance_split,
         }
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "PickupConfig":
         if not isinstance(value, dict):
             raise ValueError("A pickup entry must be an object")
-        resistance = value.get("dc_resistance")
-        try:
-            resistance = float(resistance) if resistance not in (None, "") else None
-        except (TypeError, ValueError):
-            resistance = None
+
+        def _resistance(raw: Any) -> float | None:
+            try:
+                return float(raw) if raw not in (None, "") else None
+            except (TypeError, ValueError):
+                return None
+
         return cls(
             id=str(value.get("id") or value.get("position") or "pickup"),
             position=str(value.get("position") or value.get("id") or "bridge"),
             kind=str(value.get("kind") or "humbucker"),
-            dc_resistance=resistance,
+            dc_resistance=_resistance(value.get("dc_resistance")),
+            dc_resistance_split=_resistance(value.get("dc_resistance_split")),
         )
 
 
@@ -98,6 +107,15 @@ class GuitarConfig:
     # Appended after all original fields so legacy positional constructors
     # keep the same meaning. Prefer keywords in application code.
     body_style: str = "les_paul"
+    # How the varicoil is wired: one shared knob for every splittable pickup,
+    # or one knob per pickup.  ``varicoil_targets`` limits a shared control to
+    # specific pickup IDs; an empty list means "all splittable pickups".
+    varicoil_scope: str = "shared"
+    varicoil_targets: list[str] = field(default_factory=list)
+    # Which physical end of the varicoil is the full humbucker.  The opposite
+    # end is the split/single-like end.  Used for direction-aware reporting.
+    varicoil_zero: str = "humbucker"
+    varicoil_steps: int = 6
 
     def pickup(self, pickup_id: str) -> PickupConfig | None:
         for pickup in self.pickups:
@@ -123,7 +141,8 @@ class GuitarConfig:
         if self.varicoil_switch:
             features.append("VariCoil switch")
         if self.varicoil_knob:
-            features.append("VariCoil knob")
+            scope = "shared" if self.varicoil_scope == "shared" else "per pickup"
+            features.append(f"VariCoil knob ({scope})")
         if self.phase_switch:
             features.append("Phase switch")
         if self.series_parallel_switch:
@@ -168,6 +187,13 @@ class GuitarConfig:
                     pickup.dc_resistance = None
                 if pickup.dc_resistance is not None and not 0.1 <= pickup.dc_resistance <= 100:
                     pickup.dc_resistance = None
+            if pickup.dc_resistance_split is not None:
+                try:
+                    pickup.dc_resistance_split = round(float(pickup.dc_resistance_split), 2)
+                except (TypeError, ValueError):
+                    pickup.dc_resistance_split = None
+                if pickup.dc_resistance_split is not None and not 0.1 <= pickup.dc_resistance_split <= 100:
+                    pickup.dc_resistance_split = None
 
         try:
             self.selector_positions = int(self.selector_positions)
@@ -184,6 +210,24 @@ class GuitarConfig:
         self.varicoil_knob = bool(self.varicoil_knob)
         self.phase_switch = bool(self.phase_switch)
         self.series_parallel_switch = bool(self.series_parallel_switch)
+        if self.varicoil_scope not in VARICOIL_SCOPES:
+            self.varicoil_scope = "shared"
+        if self.varicoil_zero not in VARICOIL_ZERO_ENDS:
+            self.varicoil_zero = "humbucker"
+        try:
+            steps = int(self.varicoil_steps)
+        except (TypeError, ValueError):
+            steps = 6
+        self.varicoil_steps = max(3, min(11, steps))
+        if not isinstance(self.varicoil_targets, list):
+            self.varicoil_targets = []
+        valid_ids = {pickup.id for pickup in self.pickups}
+        targets: list[str] = []
+        for pickup_id in self.varicoil_targets:
+            pickup_id = str(pickup_id)
+            if pickup_id in valid_ids and pickup_id not in targets:
+                targets.append(pickup_id)
+        self.varicoil_targets = targets
         self.version = 1
 
         if not isinstance(self.selector_map, list):
@@ -227,6 +271,10 @@ class GuitarConfig:
             "coil_split": self.coil_split,
             "varicoil_switch": self.varicoil_switch,
             "varicoil_knob": self.varicoil_knob,
+            "varicoil_scope": self.varicoil_scope,
+            "varicoil_targets": list(self.varicoil_targets),
+            "varicoil_zero": self.varicoil_zero,
+            "varicoil_steps": self.varicoil_steps,
             "phase_switch": self.phase_switch,
             "series_parallel_switch": self.series_parallel_switch,
             "notes": self.notes,
@@ -255,6 +303,10 @@ class GuitarConfig:
             coil_split=str(value.get("coil_split", "none")),
             varicoil_switch=bool(value.get("varicoil_switch", False)),
             varicoil_knob=bool(value.get("varicoil_knob", False)),
+            varicoil_scope=str(value.get("varicoil_scope", "shared")),
+            varicoil_targets=value.get("varicoil_targets", []),
+            varicoil_zero=str(value.get("varicoil_zero", "humbucker")),
+            varicoil_steps=value.get("varicoil_steps", 6),
             phase_switch=bool(value.get("phase_switch", False)),
             series_parallel_switch=bool(value.get("series_parallel_switch", False)),
             notes=str(value.get("notes", "")),

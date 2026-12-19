@@ -22,12 +22,18 @@ def summarize(results: Iterable[TestResult]) -> dict[str, int]:
     return counts
 
 
-def report_document(config: GuitarConfig, results: list[TestResult], device_name: str = "", created_at: str | None = None) -> dict:
+def report_document(
+    config: GuitarConfig,
+    results: list[TestResult],
+    device_name: str = "",
+    created_at: str | None = None,
+    baseline: dict | None = None,
+) -> dict:
     config.validate()
     counts = summarize(results)
     input_names = list(dict.fromkeys(result.input_name for result in results if result.input_name))
     input_label = "; ".join(input_names) if input_names else device_name or "Input not recorded"
-    return {
+    document = {
         "schema_version": 1,
         "application": {"name": "GuitarBench", "version": __version__},
         "generated_at": created_at or datetime.now(timezone.utc).isoformat(),
@@ -41,6 +47,9 @@ def report_document(config: GuitarConfig, results: list[TestResult], device_name
             "DC resistance, or every internal wiring fault."
         ),
     }
+    if baseline:
+        document["baseline"] = baseline
+    return document
 
 
 def save_report(
@@ -48,6 +57,7 @@ def save_report(
     config: GuitarConfig,
     results: list[TestResult],
     device_name: str = "",
+    baseline: dict | None = None,
 ) -> Path:
     destination = Path(path)
     suffix = destination.suffix.lower()
@@ -55,7 +65,7 @@ def save_report(
         destination = destination.with_suffix(".html")
         suffix = ".html"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    document = report_document(config, results, device_name)
+    document = report_document(config, results, device_name, baseline=baseline)
     if suffix == ".json":
         _write_json(destination, document)
     elif suffix == ".csv":
@@ -97,6 +107,47 @@ def _status_class(status: str) -> str:
 def _clip(text: str, length: int = 180) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= length else text[: length - 1] + "..."
+
+
+def _baseline_html(baseline: dict | None, results: list[dict]) -> str:
+    if not isinstance(baseline, dict) or not baseline.get("results"):
+        return ""
+    current = {str(item.get("id")): item for item in results}
+    lines = []
+    for item in baseline.get("results", []):
+        result_id = str(item.get("id"))
+        title = html.escape(str(item.get("title") or result_id))
+        base_status = STATUS_LABELS.get(str(item.get("status", "")), str(item.get("status", "")).title())
+        now = current.get(result_id)
+        if now is None:
+            lines.append(f"<li><strong>{title}</strong><span>Baseline {html.escape(base_status)} - not re-tested</span></li>")
+            continue
+        now_status = STATUS_LABELS.get(str(now.get("status", "")), str(now.get("status", "")).title())
+        base_metrics = item.get("metrics", {}) or {}
+        now_metrics = now.get("metrics", {}) or {}
+        if isinstance(base_metrics.get("capture"), dict):
+            base_metrics = base_metrics["capture"]
+        if isinstance(now_metrics.get("capture"), dict):
+            now_metrics = now_metrics["capture"]
+        deltas = []
+        for key, label, unit in (("dbfs", "level", "dB"), ("spectral_centroid_hz", "brightness", "Hz")):
+            base_value = base_metrics.get(key)
+            now_value = now_metrics.get(key)
+            if isinstance(base_value, (int, float)) and isinstance(now_value, (int, float)):
+                deltas.append(f"{label} {now_value - base_value:+.1f} {unit}")
+        delta_text = "; ".join(deltas) if deltas else "no comparable metric"
+        lines.append(
+            f"<li><strong>{title}</strong><span>{html.escape(base_status)} to {html.escape(now_status)}; {delta_text}</span></li>"
+        )
+    created = html.escape(str(baseline.get("created_at", ""))[:19].replace("T", " "))
+    profile = html.escape(str(baseline.get("profile", "")))
+    return (
+        '<section class="card" style="margin-bottom:22px">'
+        "<h2>Saved baseline comparison</h2>"
+        f'<p class="muted">Baseline for {profile or "this profile"} saved {created} UTC.</p>'
+        f"<ul class=\"pickups\">{''.join(lines)}</ul>"
+        "</section>"
+    )
 
 
 def _write_html(path: Path, document: dict) -> None:
@@ -160,6 +211,8 @@ def _write_html(path: Path, document: dict) -> None:
             </tr>
             """
         )
+
+    baseline_section = _baseline_html(document.get("baseline"), results)
 
     content = f"""<!doctype html>
 <html lang="en">
@@ -234,6 +287,7 @@ def _write_html(path: Path, document: dict) -> None:
       <p class="muted">Selector: {guitar.get('selector_positions', 0)} positions</p>
     </div>
   </section>
+  {baseline_section}
   <table>
     <thead><tr><th>Test</th><th>Result</th><th>Finding</th></tr></thead>
     <tbody>{''.join(rows) or '<tr><td colspan="3">No tests were recorded.</td></tr>'}</tbody>

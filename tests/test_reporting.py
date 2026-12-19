@@ -54,6 +54,22 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(sum(counts.values()), 3)
         self.assertEqual(counts["fail"], 0)
 
+    def test_baseline_is_embedded_in_reports(self):
+        config, session = self.completed_session()
+        results = session.ordered_results()
+        baseline = {
+            "profile": config.name,
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "results": [result.to_dict() for result in results],
+        }
+        document = report_document(config, results, baseline=baseline)
+        self.assertEqual(document["baseline"]["profile"], config.name)
+        with tempfile.TemporaryDirectory() as directory:
+            path = save_report(Path(directory) / "report.html", config, results, baseline=baseline)
+            html_text = path.read_text(encoding="utf-8")
+            self.assertIn("Saved baseline comparison", html_text)
+            self.assertIn("level +0.0 dB", html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

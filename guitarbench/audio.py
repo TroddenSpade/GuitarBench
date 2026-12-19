@@ -20,6 +20,7 @@ from .analysis import AudioCapture, SignalMetrics, analyze_samples
 
 
 Progress = Callable[[float, float], None]
+Preview = Callable[[np.ndarray], None]
 
 
 class CaptureCancelled(RuntimeError):
@@ -39,9 +40,28 @@ class DeviceInfo:
     details: str = ""
 
     @property
+    def short_host_api(self) -> str:
+        """Compact host-API name (MME, DirectSound, WASAPI, WDM-KS, ...)."""
+        raw = (self.host_api or "").strip()
+        lowered = raw.lower()
+        if "wasapi" in lowered:
+            return "WASAPI"
+        if "directsound" in lowered:
+            return "DirectSound"
+        if "wdm" in lowered or "kernel" in lowered:
+            return "WDM-KS"
+        if "asio" in lowered:
+            return "ASIO"
+        if "mme" in lowered:
+            return "MME"
+        return raw or "Audio"
+
+    @property
     def display_name(self) -> str:
-        suffix = " - default" if self.is_default and not self.is_demo else ""
-        return f"{self.name} - {self.host_api}{suffix}"
+        if self.is_demo:
+            return self.name
+        suffix = " - default" if self.is_default else ""
+        return f"{self.short_host_api}: {self.name}{suffix}"
 
 
 class DemoBackend:
@@ -88,6 +108,21 @@ class DemoBackend:
             "piezo": (0.24, 9000.0),
         }.get(kind, (0.18, 4000.0))
 
+    @staticmethod
+    def _position_profile(position: str) -> tuple[float, float]:
+        """Return (cutoff factor, gain factor) for a pickup's physical position.
+
+        A bridge pickup sits nearer the bridge and sounds brighter and slightly
+        hotter than the neck pickup. Without this, the demo would render two
+        pickups of the same type identically and the neck/bridge swap check
+        could never pass.
+        """
+        return {
+            "bridge": (2.80, 1.22),
+            "middle": (1.05, 1.05),
+            "neck": (0.38, 0.92),
+        }.get(position, (1.0, 1.0))
+
     def _synth_note(
         self,
         frequency: float,
@@ -131,19 +166,38 @@ class DemoBackend:
         result *= level / rms
         return np.clip(result, -0.95, 0.95)
 
-    def _active_signal(self, active_kinds: list[str], rate: int, duration: float, rng: np.random.Generator) -> np.ndarray:
+    def _active_signal(
+        self,
+        active_kinds: list[str],
+        rate: int,
+        duration: float,
+        rng: np.random.Generator,
+        active_positions: list[str] | None = None,
+    ) -> np.ndarray:
         if not active_kinds:
             return self._silence(rate, duration, rng, hum=False)
+        positions = active_positions or []
         signals = []
-        for kind in active_kinds:
+        rms_values = []
+        for index, kind in enumerate(active_kinds):
             amplitude, cutoff = self._kind_profile(kind)
-            signals.append(self._chord(rate, duration, cutoff, amplitude, rng))
+            position = str(positions[index]).lower() if index < len(positions) else ""
+            position_cutoff, position_gain = self._position_profile(position)
+            chord = self._chord(rate, duration, cutoff * position_cutoff, amplitude * position_gain, rng)
+            signals.append(chord)
+            rms_values.append(float(np.sqrt(np.mean(chord * chord))))
         if len(signals) == 1:
             return signals[0]
         mixed = np.mean(signals, axis=0)
+        # Pickups on one instrument combine, they do not randomly cancel; rescale
+        # the blend to the power sum of its parts so the demo does not fabricate
+        # an out-of-phase signature from unrelated random phases.
+        target = math.sqrt(sum(value * value for value in rms_values))
+        current = float(np.sqrt(np.mean(mixed * mixed))) or 1.0
+        mixed *= target / current
         peak = float(np.max(np.abs(mixed)))
-        if peak > 0.90:
-            mixed *= 0.90 / peak
+        if peak > 0.92:
+            mixed *= 0.92 / peak
         return mixed
 
     def _silence(self, rate: int, duration: float, rng: np.random.Generator, hum: bool = True) -> np.ndarray:
@@ -164,6 +218,10 @@ class DemoBackend:
         setting = str(action.get("setting", "max"))
         kind = str(action.get("pickup_kind") or "humbucker")
         amplitude, cutoff = self._kind_profile(kind)
+        position = str(action.get("pickup_position") or "").strip().lower()
+        position_cutoff, position_gain = self._position_profile(position)
+        amplitude *= position_gain
+        cutoff *= position_cutoff
 
         if mode == "silence":
             return self._silence(rate, duration, rng)
@@ -173,13 +231,29 @@ class DemoBackend:
             kinds = action.get("active_kinds") or [kind]
             if not isinstance(kinds, list):
                 kinds = [str(kinds)]
-            return self._active_signal(kinds, rate, duration, rng)
+            positions = action.get("active_positions") or []
+            if not isinstance(positions, list):
+                positions = [str(positions)]
+            return self._active_signal(kinds, rate, duration, rng, positions)
         if mode == "volume":
-            level = 0.018 if setting == "min" else amplitude
+            try:
+                knob = float(action.get("knob", 10.0 if setting != "min" else 0.0))
+            except (TypeError, ValueError):
+                knob = 10.0 if setting != "min" else 0.0
+            knob = max(0.0, min(10.0, knob))
+            # Cubed taper approximates a log/audio volume pot and gives the
+            # sweep enough resolution at the quiet end.
+            level = max(0.0005 * amplitude, amplitude * (knob / 10.0) ** 3)
             return self._chord(rate, duration, cutoff, level, rng)
         if mode == "tone":
-            tone_cutoff = 830.0 if setting == "min" else max(cutoff, 7000.0)
-            return self._chord(rate, duration, tone_cutoff, amplitude * 0.92, rng)
+            try:
+                knob = float(action.get("knob", 10.0 if setting != "min" else 0.0))
+            except (TypeError, ValueError):
+                knob = 10.0 if setting != "min" else 0.0
+            knob = max(0.0, min(10.0, knob))
+            tone_cutoff = 830.0 + (7000.0 - 830.0) * (knob / 10.0) ** 1.2
+            tone_level = amplitude * (0.93 + 0.07 * knob / 10.0)
+            return self._chord(rate, duration, max(tone_cutoff, 700.0), tone_level, rng)
         if mode == "coil_split":
             if setting == "split":
                 return self._chord(rate, duration, 6200.0, amplitude * 0.58, rng)
@@ -192,6 +266,20 @@ class DemoBackend:
             level = amplitude * (0.58 if setting == "min" else 1.0)
             shape = cutoff * (2.9 if setting == "min" else 1.0)
             return self._chord(rate, duration, shape, level, rng)
+        if mode == "varicoil_ladder":
+            try:
+                knob = float(action.get("knob", 0.0))
+            except (TypeError, ValueError):
+                knob = 0.0
+            knob = max(0.0, min(10.0, knob))
+            level = amplitude * (1.0 - 0.35 * knob / 10.0)
+            shape = cutoff * (1.0 + 2.2 * knob / 10.0)
+            return self._chord(rate, duration, shape, level, rng)
+        if mode == "varicoil_hum":
+            # Demo: the split end picks up full mains hum; the humbucker end
+            # cancels it, leaving only the same broadband noise floor.
+            end = str(action.get("end", "split"))
+            return self._silence(rate, duration, rng, hum=(end == "split"))
         if mode == "phase":
             signal = self._chord(rate, duration, cutoff, amplitude, rng)
             if setting == "reversed":
@@ -213,6 +301,7 @@ class DemoBackend:
         action: dict | None = None,
         progress: Progress | None = None,
         cancel: threading.Event | None = None,
+        preview: Preview | None = None,
     ) -> AudioCapture:
         rate = self.sample_rate
         samples = self.synthesize(action, duration)
@@ -221,13 +310,29 @@ class DemoBackend:
         for index in range(1, 8):
             if cancel is not None and cancel.is_set():
                 raise CaptureCancelled("Capture cancelled")
+            chunk = samples[: max(1, int(samples.size * index / 8))]
             if progress:
-                chunk = samples[: max(1, int(samples.size * index / 8))]
                 dbfs = 20 * math.log10(max(1e-9, float(np.sqrt(np.mean(chunk * chunk)))))
                 progress(index / 8, dbfs)
+            if preview:
+                preview(chunk)
             time.sleep(min(0.025, duration / 20))
         metrics = analyze_samples(samples, rate)
         return AudioCapture(samples=samples, sample_rate=rate, action=dict(action or {}), metrics=metrics, timestamp=started)
+
+    def monitor(self, callback, block_size: int = 4096, cancel: threading.Event | None = None) -> None:
+        """Stream synthetic blocks until ``cancel`` is set (used by the live view)."""
+        rate = self.sample_rate
+        duration = max(0.25, block_size / max(1, rate))
+        rng = np.random.default_rng(20240)
+        while cancel is None or not cancel.is_set():
+            samples = self._chord(rate, duration, 3200.0, 0.2, rng)
+            if samples.size >= block_size:
+                block = samples[:block_size]
+            else:
+                block = np.pad(samples, (0, block_size - samples.size))
+            callback(block)
+            time.sleep(max(0.02, block_size / rate * 0.6))
 
 
 class SoundDeviceBackend:
@@ -319,6 +424,7 @@ class SoundDeviceBackend:
         action: dict | None = None,
         progress: Progress | None = None,
         cancel: threading.Event | None = None,
+        preview: Preview | None = None,
     ) -> AudioCapture:
         sd = self._import()
         if self.device is None or self.device.index is None:
@@ -352,6 +458,8 @@ class SoundDeviceBackend:
                             rms = float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0
                             dbfs = 20 * math.log10(max(1e-9, rms))
                             progress(min(1.0, captured / total), dbfs)
+                        if preview:
+                            preview(chunk)
                     if overflowed:
                         # Keep the most recent samples; overflow usually means the
                         # UI thread or graphics driver stalled briefly.
@@ -365,6 +473,32 @@ class SoundDeviceBackend:
             self._lock.release()
         metrics = analyze_samples(samples, self._rate)
         return AudioCapture(samples=samples, sample_rate=self._rate, action=dict(action or {}), metrics=metrics, timestamp=started)
+
+    def monitor(self, callback, block_size: int = 4096, cancel: threading.Event | None = None) -> None:
+        """Open one persistent input stream and deliver blocks to ``callback``."""
+        sd = self._import()
+        if self.device is None or self.device.index is None:
+            raise RuntimeError("No audio input device is connected")
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("An audio capture or monitor is already in progress")
+        try:
+            block_size = max(512, int(block_size))
+            with sd.InputStream(
+                device=self.device.index,
+                channels=1,
+                samplerate=self._rate,
+                dtype="float32",
+                blocksize=block_size,
+                latency="low",
+            ) as stream:
+                while cancel is None or not cancel.is_set():
+                    data, _overflowed = stream.read(block_size)
+                    if len(data):
+                        callback(np.asarray(data[:, 0], dtype=np.float64))
+        except Exception as exc:
+            raise RuntimeError(f"Live monitor failed: {exc}") from exc
+        finally:
+            self._lock.release()
 
 
 class AudioManager:
@@ -432,18 +566,32 @@ class AudioManager:
             self.backend = self.demo
             self.connected_device = None
 
-    def record(self, duration: float, action: dict | None = None, progress: Progress | None = None) -> AudioCapture:
+    def record(
+        self,
+        duration: float,
+        action: dict | None = None,
+        progress: Progress | None = None,
+        preview: Preview | None = None,
+    ) -> AudioCapture:
         with self._lock:
             if self.connected_device is None:
                 raise RuntimeError("Connect an input device before capturing audio")
             backend = self.backend
             device = self.connected_device
             self._cancel_event.clear()
-        capture = backend.record(duration, action, progress, self._cancel_event)
+        capture = backend.record(duration, action, progress, self._cancel_event, preview)
         capture.input_id = device.id
         capture.input_name = device.display_name
         capture.input_is_demo = device.is_demo
         return capture
+
+    def monitor(self, callback, cancel: threading.Event, block_size: int = 4096) -> None:
+        """Stream analyzed blocks from the active backend for the live view."""
+        with self._lock:
+            if self.connected_device is None:
+                raise RuntimeError("Connect an input device before opening the live monitor.")
+            backend = self.backend
+        backend.monitor(callback, block_size=block_size, cancel=cancel)
 
 
 __all__ = ["AudioCapture", "AudioManager", "CaptureCancelled", "DemoBackend", "DeviceInfo", "SoundDeviceBackend", "SignalMetrics"]

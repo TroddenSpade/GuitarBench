@@ -6,7 +6,7 @@ backend and the hardware backend produce comparable measurements.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import math
 from typing import Any
 
@@ -39,6 +39,24 @@ class SignalMetrics:
     fundamental_hz: float
     clipped: bool
     band_levels: tuple[float, ...]
+    # Relative energy in the presence region of a guitar pickup.  These are
+    # dimensionless fractions of total power, so they compare cleanly between
+    # takes recorded at different gain settings.
+    band_1_2_ratio: float = 0.0
+    band_2_4_ratio: float = 0.0
+    band_4_8_ratio: float = 0.0
+    # 10*log10(low-band / high-band). Larger means darker.
+    low_high_db: float = 0.0
+    # Strongest narrow peak above the local spectral trend (pickup resonance or
+    # a harmonic stack).  Zero when no peak is prominent.
+    resonance_hz: float = 0.0
+    resonance_gain_db: float = 0.0
+    # How many takes were averaged into this metric, and how far apart the
+    # takes were.  A large spread means the player, not the wiring, dominated
+    # the reading.
+    takes: int = 1
+    dbfs_spread: float = 0.0
+    centroid_spread_hz: float = 0.0
 
 
 @dataclass(slots=True)
@@ -233,6 +251,49 @@ def _band_levels(frequencies: np.ndarray, power: np.ndarray) -> tuple[float, ...
     return tuple(_power_dbfs(float(value)) for value in smoothed)
 
 
+def _estimate_resonance(
+    frequencies: np.ndarray, power: np.ndarray
+) -> tuple[float, float]:
+    """Return (frequency_hz, prominence_db) for the strongest local peak.
+
+    A moving average removes the broad spectral tilt of a guitar signal, leaving
+    narrow peaks such as a pickup's resonant rise.  A prominence below 1.5 dB is
+    treated as noise so a flat spectrum does not report a false resonance.
+    """
+    selected = np.flatnonzero((frequencies >= 1000.0) & (frequencies <= 9000.0))
+    if selected.size < 9:
+        return 0.0, 0.0
+    freqs = frequencies[selected]
+    values = np.maximum(power[selected], np.finfo(float).tiny)
+    kernel_size = 7
+    kernel = np.ones(kernel_size, dtype=np.float64) / kernel_size
+    trend = np.convolve(values, kernel, mode="same")
+    # The edges of a `same` convolution are biased; use a trimmed interior.
+    trim = kernel_size // 2
+    if values.size <= 2 * trim + 1:
+        return 0.0, 0.0
+    interior = slice(trim, -trim)
+    ratio = values[interior] / trend[interior]
+    local_index = int(np.argmax(ratio))
+    prominence = 10.0 * math.log10(max(float(ratio[local_index]), np.finfo(float).tiny))
+    if prominence < 1.5:
+        return 0.0, 0.0
+    index = local_index + trim
+    estimate = float(freqs[index])
+    resolution = float(freqs[1] - freqs[0]) if freqs.size > 1 else 0.0
+    if 0 < index < ratio.size - 1 + trim and resolution > 0.0:
+        left = math.log(max(float(values[index - 1]), np.finfo(float).tiny))
+        center = math.log(max(float(values[index]), np.finfo(float).tiny))
+        right = math.log(max(float(values[index + 1]), np.finfo(float).tiny))
+        denominator = left - 2.0 * center + right
+        if abs(denominator) > np.finfo(float).eps:
+            offset = 0.5 * (left - right) / denominator
+            estimate += float(np.clip(offset, -0.5, 0.5)) * resolution
+    if not (1000.0 <= estimate <= 9000.0):
+        estimate = float(freqs[index])
+    return estimate, min(60.0, prominence)
+
+
 def analyze_samples(samples: np.ndarray | Any, sample_rate: float | int) -> SignalMetrics:
     """Analyze a mono or multichannel recording using NumPy only.
 
@@ -290,10 +351,22 @@ def analyze_samples(samples: np.ndarray | Any, sample_rate: float | int) -> Sign
         centroid = float(np.sum(frequencies * power) / total_power)
         high_band_ratio = float(np.sum(power[frequencies > 2000.0]) / total_power)
         low_band_ratio = float(np.sum(power[frequencies < 250.0]) / total_power)
+        band_1_2_ratio = float(
+            np.sum(power[(frequencies >= 1000.0) & (frequencies < 2000.0)]) / total_power
+        )
+        band_2_4_ratio = float(
+            np.sum(power[(frequencies >= 2000.0) & (frequencies < 4000.0)]) / total_power
+        )
+        band_4_8_ratio = float(
+            np.sum(power[(frequencies >= 4000.0) & (frequencies < 8000.0)]) / total_power
+        )
     else:
         centroid = 0.0
         high_band_ratio = 0.0
         low_band_ratio = 0.0
+        band_1_2_ratio = 0.0
+        band_2_4_ratio = 0.0
+        band_4_8_ratio = 0.0
 
     resolution = rate / frame_length
     hum_width = max(2.5, 0.75 * resolution)
@@ -303,13 +376,22 @@ def analyze_samples(samples: np.ndarray | Any, sample_rate: float | int) -> Sign
     hum_dbfs = _power_dbfs(float(np.sum(power[hum_mask])))
     fundamental = _estimate_fundamental(frequencies, power, rate)
     band_levels = _band_levels(frequencies, power)
+    resonance_hz, resonance_gain_db = _estimate_resonance(frequencies, power)
+    low_high_ratio = max(low_band_ratio, 1e-9) / max(high_band_ratio, 1e-9)
+    low_high_db = 10.0 * math.log10(low_high_ratio) if math.isfinite(low_high_ratio) else 0.0
+    low_high_db = float(np.clip(low_high_db, -60.0, 60.0))
 
     # Guard the public contract against pathological numeric inputs. Normal
     # audio never takes these branches, but metrics should remain serializable.
     centroid = centroid if math.isfinite(centroid) else 0.0
     high_band_ratio = float(np.clip(high_band_ratio, 0.0, 1.0))
     low_band_ratio = float(np.clip(low_band_ratio, 0.0, 1.0))
+    band_1_2_ratio = float(np.clip(band_1_2_ratio, 0.0, 1.0))
+    band_2_4_ratio = float(np.clip(band_2_4_ratio, 0.0, 1.0))
+    band_4_8_ratio = float(np.clip(band_4_8_ratio, 0.0, 1.0))
     fundamental = fundamental if math.isfinite(fundamental) else 0.0
+    resonance_hz = resonance_hz if math.isfinite(resonance_hz) else 0.0
+    resonance_gain_db = resonance_gain_db if math.isfinite(resonance_gain_db) else 0.0
 
     return SignalMetrics(
         duration=float(duration),
@@ -326,7 +408,75 @@ def analyze_samples(samples: np.ndarray | Any, sample_rate: float | int) -> Sign
         fundamental_hz=fundamental,
         clipped=clipped,
         band_levels=band_levels,
+        band_1_2_ratio=band_1_2_ratio,
+        band_2_4_ratio=band_2_4_ratio,
+        band_4_8_ratio=band_4_8_ratio,
+        low_high_db=low_high_db,
+        resonance_hz=resonance_hz,
+        resonance_gain_db=resonance_gain_db,
     )
 
 
-__all__ = ["AudioCapture", "SignalMetrics", "analyze_samples"]
+def average_captures(captures: list[AudioCapture], action: dict | None = None) -> AudioCapture:
+    """Average several takes of the same step into one synthetic capture.
+
+    Averaging reduces the effect of pick-attack and hand noise on the levels and
+    spectral measurements.  The returned metrics also carry the spread between
+    takes so a validator or report can flag an unstable capture.
+    """
+    real = [capture for capture in captures if capture is not None and capture.metrics is not None]
+    if not real:
+        raise ValueError("average_captures needs at least one capture")
+    if len(real) == 1:
+        return real[0]
+
+    metric_list = [capture.metrics for capture in real]
+    sample_rate = real[-1].sample_rate
+    base = metric_list[0]
+    values: dict[str, Any] = {}
+    for item in fields(SignalMetrics):
+        name = item.name
+        if name == "band_levels":
+            continue
+        if name == "clipped":
+            values[name] = any(bool(getattr(metric, "clipped", False)) for metric in metric_list)
+        elif name in {"takes", "dbfs_spread", "centroid_spread_hz"}:
+            continue
+        else:
+            numbers = []
+            for metric in metric_list:
+                try:
+                    numbers.append(float(getattr(metric, name)))
+                except (TypeError, ValueError):
+                    numbers.append(0.0)
+            values[name] = sum(numbers) / len(numbers)
+
+    band_count = len(base.band_levels)
+    bands = []
+    for index in range(band_count):
+        powers = [10 ** (float(getattr(metric, "band_levels", ())[index]) / 10.0) for metric in metric_list]
+        bands.append(10.0 * math.log10(max(1e-15, sum(powers) / len(powers))))
+
+    dbfs_values = [float(metric.dbfs) for metric in metric_list]
+    centroid_values = [float(metric.spectral_centroid_hz) for metric in metric_list]
+    values["band_levels"] = tuple(bands)
+    values["sample_rate"] = sample_rate
+    values["takes"] = len(real)
+    values["dbfs_spread"] = max(dbfs_values) - min(dbfs_values)
+    values["centroid_spread_hz"] = max(centroid_values) - min(centroid_values)
+
+    merged = SignalMetrics(**values)
+    samples = np.concatenate([np.asarray(capture.samples, dtype=np.float64) for capture in real])
+    return AudioCapture(
+        samples=samples,
+        sample_rate=sample_rate,
+        action=dict(action or real[-1].action),
+        metrics=merged,
+        timestamp=real[-1].timestamp,
+        input_id=real[-1].input_id,
+        input_name=real[-1].input_name,
+        input_is_demo=real[-1].input_is_demo,
+    )
+
+
+__all__ = ["AudioCapture", "SignalMetrics", "analyze_samples", "average_captures"]

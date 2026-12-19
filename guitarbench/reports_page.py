@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -18,6 +19,7 @@ class ReportsPage(ttk.Frame):
         super().__init__(master, padding=(28, 24))
         self.controller = controller
         self._results: dict[str, TestResult] = {}
+        self._baseline: dict | None = None
         header = ttk.Frame(self)
         header.pack(fill="x", pady=(0, 16))
         header.columnconfigure(0, weight=1)
@@ -124,6 +126,10 @@ class ReportsPage(ttk.Frame):
         session = self.controller.session
         results = session.ordered_results()
         self._results = {result.id: result for result in results}
+        try:
+            self._baseline = self.controller.current_baseline()
+        except Exception:
+            self._baseline = None
         selected = self.tree.selection()
         selected_id = selected[0] if selected else None
         self.tree.delete(*self.tree.get_children())
@@ -155,7 +161,65 @@ class ReportsPage(ttk.Frame):
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
         self.detail.insert("1.0", result.details or "No additional measurements are available.")
+        baseline_lines = self._baseline_lines(result)
+        if baseline_lines:
+            self.detail.insert("end", baseline_lines)
         self.detail.configure(state="disabled")
+
+    @staticmethod
+    def _flatten_numeric(prefix: str, value, output: dict[str, float]):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                name = f"{prefix}.{key}" if prefix else str(key)
+                ReportsPage._flatten_numeric(name, item, output)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return
+            if math.isfinite(number):
+                output[prefix] = number
+
+    def _baseline_lines(self, result: TestResult) -> str:
+        if not isinstance(self._baseline, dict):
+            return ""
+        records = self._baseline.get("results", [])
+        old = next((record for record in records if isinstance(record, dict) and record.get("id") == result.id), None)
+        if old is None:
+            return ""
+        old_values: dict[str, float] = {}
+        new_values: dict[str, float] = {}
+        self._flatten_numeric("", old.get("metrics", {}), old_values)
+        self._flatten_numeric("", result.metrics, new_values)
+        changes: list[str] = []
+        for key in sorted(new_values):
+            if key not in old_values:
+                continue
+            if any(token in key for token in ("band_levels", "clipped", "reference", "curve", "warnings")):
+                continue
+            before, after = old_values[key], new_values[key]
+            delta = after - before
+            if "hz" in key:
+                threshold = 25.0
+            elif "ratio" in key:
+                threshold = 0.02
+            elif "db" in key:
+                threshold = 1.0
+            else:
+                threshold = 0.05
+            if abs(delta) >= threshold:
+                changes.append(f"{key}: {before:.2f} -> {after:.2f} ({delta:+.2f})")
+            if len(changes) >= 12:
+                break
+        if not changes:
+            return "\n\nBASELINE COMPARISON\nNo value changed beyond the reporting tolerance."
+        created = str(self._baseline.get("created_at", "")).replace("T", " ")[:19]
+        return (
+            f"\n\nBASELINE COMPARISON  ({created} UTC)\n"
+            + "\n".join(changes)
+            + "\nThese are measurement deltas, not proof of a fault. Small changes can come from "
+            "pick attack, pickup height, or input gain."
+        )
 
     def _clear_detail(self):
         self.detail_category.configure(text="NO TEST SELECTED")
@@ -183,7 +247,13 @@ class ReportsPage(ttk.Frame):
         if not path:
             return
         try:
-            written = save_report(path, config, results, self.controller.device_display_name())
+            written = save_report(
+                path,
+                config,
+                results,
+                self.controller.device_display_name(),
+                baseline=self._baseline,
+            )
         except Exception as exc:
             messagebox.showerror("Could not export report", str(exc))
             return

@@ -19,14 +19,16 @@ from tkinter import messagebox, ttk
 from . import __app_name__, __version__
 from .audio import AudioManager, DeviceInfo
 from .bench_page import BenchPage
+from .compare_page import ComparePage
 from .dashboard import DashboardPage
 from .guide import GuidePage
+from .live_page import LivePage
 from .models import GuitarConfig
 from .reports_page import ReportsPage
 from .session import ValidationSession
 from .settings_page import SettingsPage
 from .setup_page import SetupPage
-from .storage import AppSettings, ProfileStore, SettingsStore
+from .storage import AppSettings, BaselineStore, ProfileStore, ReadoutModelStore, SettingsStore
 from . import theme
 from .theme import COLORS, apply_theme
 
@@ -35,9 +37,11 @@ NAV_ITEMS = [
     ("dashboard", "Overview", "01"),
     ("setup", "Guitar setup", "02"),
     ("bench", "Test bench", "03"),
-    ("reports", "Reports", "04"),
-    ("guide", "Workbench guide", "05"),
-    ("settings", "Settings", "06"),
+    ("live", "Live monitor", "04"),
+    ("compare", "Audio compare", "05"),
+    ("reports", "Reports", "06"),
+    ("guide", "Workbench guide", "07"),
+    ("settings", "Settings", "08"),
 ]
 NAV_META = {key: (label, number) for key, label, number in NAV_ITEMS}
 
@@ -103,6 +107,8 @@ class GuitarBenchApp:
         self.style = apply_theme(root)
         self.settings_store = SettingsStore()
         self.profile_store = ProfileStore()
+        self.baseline_store = BaselineStore()
+        self.readout_store = ReadoutModelStore()
         self.settings: AppSettings = self.settings_store.load()
         self.current_config = self._initial_config()
         self.session = ValidationSession(self.current_config)
@@ -256,6 +262,8 @@ class GuitarBenchApp:
             "dashboard": DashboardPage(self.page_host, self),
             "setup": SetupPage(self.page_host, self),
             "bench": BenchPage(self.page_host, self),
+            "live": LivePage(self.page_host, self),
+            "compare": ComparePage(self.page_host, self),
             "reports": ReportsPage(self.page_host, self),
             "guide": GuidePage(self.page_host),
             "settings": SettingsPage(self.page_host, self),
@@ -276,13 +284,19 @@ class GuitarBenchApp:
     def show_page(self, name: str):
         if name not in self.pages:
             return
+        page = self.pages[name]
+        previous = self.pages.get(self._active_page)
+        if previous is not None and previous is not page and hasattr(previous, "on_hide"):
+            try:
+                previous.on_hide()
+            except Exception:
+                pass
         self._active_page = name
         meta = NAV_META.get(name)
         if meta:
             self.breadcrumb.configure(text=f"WORKBENCH  /  {meta[1]}  {meta[0].upper()}")
         for key, item in self._nav_items.items():
             item.set_active(key == name)
-        page = self.pages[name]
         page.tkraise()
         if name == "dashboard":
             self.pages["dashboard"].refresh()
@@ -324,6 +338,45 @@ class GuitarBenchApp:
         self.settings_store.save(self.settings)
         if "setup" in self.pages:
             self.pages["setup"].refresh_saved()
+
+    def save_baseline(self) -> dict:
+        results = self.session.ordered_results()
+        if not results:
+            raise RuntimeError("Run at least one test before saving a baseline.")
+        record = self.baseline_store.save(self.current_config.name, results)
+        self.notify(f"Baseline saved for '{self.current_config.name}'.")
+        return record
+
+    def current_baseline(self) -> dict | None:
+        return self.baseline_store.get(self.current_config.name)
+
+    def current_readout_model(self):
+        """Load the calibrated live-readout model for the active profile."""
+        record = self.readout_store.get(self.current_config.name)
+        if record is None:
+            return None
+        from .readout import ReadoutModel
+
+        return ReadoutModel.from_dict(record)
+
+    def build_readout_model(self):
+        """Build and save a live-readout model from the current bench results."""
+        from .readout import build_model
+
+        results = self.session.ordered_results()
+        if not results:
+            raise RuntimeError("Run the test bench before building a live-readout model.")
+        model = build_model(self.current_config, results, self.current_config.name)
+        if model is None:
+            raise RuntimeError(
+                "No pickup references were found in this run. Run at least the pickup tests first."
+            )
+        self.readout_store.save(self.current_config.name, model)
+        self.notify(f"Live readout model built for '{self.current_config.name}'.")
+        live = self.pages.get("live") if hasattr(self, "pages") else None
+        if live is not None and hasattr(live, "reload_model"):
+            live.reload_model()
+        return model
 
     def prepare_for_tests(self) -> GuitarConfig:
         setup = self.pages.get("setup")
@@ -409,13 +462,19 @@ class GuitarBenchApp:
         self.devices = {device.id: device for device in value}
         labels = {}
         for device in value:
-            label = device.name
-            if device.is_default and not device.is_demo:
-                label += " - default"
-            if len(label) > 31:
-                label = label[:30].rstrip() + "..."
+            if device.is_demo:
+                label = device.name
+            else:
+                # Lead with the host API so duplicate hardware entries (the same
+                # interface exposed by MME, DirectSound, WASAPI, ...) are
+                # distinguishable even when the name is clipped.
+                label = f"{device.short_host_api}: {device.name}"
+                if device.is_default:
+                    label += " - default"
+            if len(label) > 38:
+                label = label[:37].rstrip() + "..."
             if label in labels:
-                label = f"{label[:25]} #{device.id.split(':')[-1]}"
+                label = f"{label[:28]} #{device.id.split(':')[-1]}"
             labels[label] = device.id
         self._device_labels = labels
         values = list(labels)
@@ -541,7 +600,7 @@ class GuitarBenchApp:
 
     # ---------- settings and utilities ----------
 
-    def apply_settings(self, sample_rate: int, duration: float):
+    def apply_settings(self, sample_rate: int, duration: float, takes: int = 1):
         if self.session.active:
             messagebox.showinfo("Test in progress", "Stop or finish the current run before changing audio settings.")
             return
@@ -551,6 +610,10 @@ class GuitarBenchApp:
             return
         self.settings.sample_rate = int(sample_rate)
         self.settings.capture_duration = float(duration)
+        try:
+            self.settings.capture_takes = max(1, min(5, int(takes)))
+        except (TypeError, ValueError):
+            self.settings.capture_takes = 1
         self.settings_store.save(self.settings)
         connected = self.audio.connected_device
         if connected:
@@ -590,6 +653,9 @@ class GuitarBenchApp:
         if self.session.active:
             if not messagebox.askyesno("Quit GuitarBench?", "A validation run is active. Quit anyway?"):
                 return
+        live = self.pages.get("live")
+        if live is not None and hasattr(live, "stop"):
+            live.stop()
         bench = self.pages.get("bench")
         if bench and not bench.stop_capture(wait=True):
             messagebox.showerror("Capture stopping", "The audio worker has not stopped yet. Please wait a moment and try quitting again.")

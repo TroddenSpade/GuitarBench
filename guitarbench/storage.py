@@ -7,6 +7,7 @@ unless the user explicitly includes them in a future export format.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -65,10 +66,11 @@ def _read_json(path: Path, default: Any, *, repair: bool = False) -> Any:
 @dataclass
 class AppSettings:
     sample_rate: int = 44100
-    capture_duration: float = 1.4
+    capture_duration: float = 5.0
     recent_device: str = "demo:0"
     last_profile: str = ""
     show_capture_hint: bool = True
+    capture_takes: int = 1
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "AppSettings":
@@ -79,12 +81,16 @@ class AppSettings:
         if rate in {22050, 44100, 48000, 96000}:
             settings.sample_rate = int(rate)
         try:
-            settings.capture_duration = min(4.0, max(0.6, float(value.get("capture_duration", settings.capture_duration))))
+            settings.capture_duration = min(10.0, max(0.6, float(value.get("capture_duration", settings.capture_duration))))
         except (TypeError, ValueError):
             pass
         settings.recent_device = str(value.get("recent_device", settings.recent_device))
         settings.last_profile = str(value.get("last_profile", settings.last_profile))
         settings.show_capture_hint = bool(value.get("show_capture_hint", settings.show_capture_hint))
+        try:
+            settings.capture_takes = max(1, min(5, int(value.get("capture_takes", settings.capture_takes))))
+        except (TypeError, ValueError):
+            settings.capture_takes = 1
         return settings
 
 
@@ -168,3 +174,99 @@ class ProfileStore:
     def export_file(path: str | os.PathLike[str], config) -> None:
         config.validate()
         _atomic_json_write(Path(path), config.to_dict())
+
+
+class BaselineStore:
+    """One saved measurement set per guitar profile.
+
+    A baseline is a static "known good" snapshot: after a successful bench run
+    the user can store it, then compare a later run against it to see whether a
+    repair or rewiring changed the instrument.  Audio samples are not stored;
+    only the already-derived metrics in each result.
+    """
+
+    def __init__(self, directory: Path | None = None):
+        self.directory = directory or data_directory()
+        self.path = self.directory / "baselines.json"
+
+    def _records(self) -> dict[str, dict[str, Any]]:
+        value = _read_json(self.path, {"version": 1, "baselines": {}}, repair=True)
+        records = value.get("baselines", {}) if isinstance(value, dict) else {}
+        return records if isinstance(records, dict) else {}
+
+    def get(self, profile_name: str) -> dict[str, Any] | None:
+        for name, record in self._records().items():
+            if str(name).casefold() == profile_name.casefold() and isinstance(record, dict):
+                return record
+        return None
+
+    def save(self, profile_name: str, results) -> dict[str, Any]:
+        profile_name = str(profile_name or "").strip()
+        if not profile_name:
+            raise ValueError("Save the guitar profile before storing a baseline.")
+        record = {
+            "profile": profile_name,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "results": [result.to_dict() for result in results],
+        }
+        records = self._records()
+        records[profile_name] = record
+        _atomic_json_write(self.path, {"version": 1, "baselines": records})
+        return record
+
+    def delete(self, profile_name: str) -> bool:
+        records = self._records()
+        kept = {
+            name: record
+            for name, record in records.items()
+            if str(name).casefold() != profile_name.casefold()
+        }
+        if len(kept) == len(records):
+            return False
+        _atomic_json_write(self.path, {"version": 1, "baselines": kept})
+        return True
+
+
+class ReadoutModelStore:
+    """One calibrated live-readout model per guitar profile.
+
+    The model is built from a bench run and is a descriptive aid for the Live
+    monitor.  It never changes a pass/fail verdict.
+    """
+
+    def __init__(self, directory: Path | None = None):
+        self.directory = directory or data_directory()
+        self.path = self.directory / "readout.json"
+
+    def _records(self) -> dict[str, dict[str, Any]]:
+        value = _read_json(self.path, {"version": 1, "models": {}}, repair=True)
+        records = value.get("models", {}) if isinstance(value, dict) else {}
+        return records if isinstance(records, dict) else {}
+
+    def get(self, profile_name: str) -> dict[str, Any] | None:
+        for name, record in self._records().items():
+            if str(name).casefold() == profile_name.casefold() and isinstance(record, dict):
+                return record
+        return None
+
+    def save(self, profile_name: str, model: Any) -> dict[str, Any]:
+        profile_name = str(profile_name or "").strip()
+        if not profile_name:
+            raise ValueError("Save the guitar profile before storing a readout model.")
+        record = model.to_dict() if hasattr(model, "to_dict") else dict(model)
+        records = self._records()
+        records[profile_name] = record
+        _atomic_json_write(self.path, {"version": 1, "models": records})
+        return record
+
+    def delete(self, profile_name: str) -> bool:
+        records = self._records()
+        kept = {
+            name: record
+            for name, record in records.items()
+            if str(name).casefold() != profile_name.casefold()
+        }
+        if len(kept) == len(records):
+            return False
+        _atomic_json_write(self.path, {"version": 1, "models": kept})
+        return True

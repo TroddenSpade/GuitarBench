@@ -4,7 +4,8 @@ import tempfile
 import unittest
 
 from guitarbench.models import GuitarConfig
-from guitarbench.storage import AppSettings, ProfileStore, SettingsStore
+from guitarbench.storage import AppSettings, BaselineStore, ProfileStore, ReadoutModelStore, SettingsStore
+from guitarbench.validators import TestResult
 
 
 class StorageTests(unittest.TestCase):
@@ -39,7 +40,53 @@ class StorageTests(unittest.TestCase):
             store.path.write_text(json.dumps({"sample_rate": 123, "capture_duration": "bad"}), encoding="utf-8")
             repaired = store.load()
             self.assertEqual(repaired.sample_rate, 44100)
-            self.assertEqual(repaired.capture_duration, 1.4)
+            self.assertEqual(repaired.capture_duration, 5.0)
+            self.assertEqual(repaired.capture_takes, 1)
+
+    def test_takes_setting_is_clamped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory))
+            store.save(AppSettings(capture_takes=4))
+            self.assertEqual(store.load().capture_takes, 4)
+            store.path.write_text(json.dumps({"capture_takes": "lots"}), encoding="utf-8")
+            self.assertEqual(store.load().capture_takes, 1)
+            store.path.write_text(json.dumps({"capture_takes": 99}), encoding="utf-8")
+            self.assertEqual(store.load().capture_takes, 5)
+
+    def test_baseline_roundtrip_and_delete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = BaselineStore(Path(directory))
+            result = TestResult(id="pickup_neck", title="Neck pickup", category="pickups", status="pass", summary="ok")
+            record = store.save("Bench Guitar", [result])
+            self.assertEqual(record["profile"], "Bench Guitar")
+            loaded = store.get("bench guitar")
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded["results"][0]["id"], "pickup_neck")
+            self.assertTrue(store.delete("BENCH GUITAR"))
+            self.assertIsNone(store.get("Bench Guitar"))
+
+    def test_baseline_requires_a_profile_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = BaselineStore(Path(directory))
+            with self.assertRaises(ValueError):
+                store.save("   ", [])
+
+    def test_readout_model_store_roundtrip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ReadoutModelStore(Path(directory))
+            saved = store.save("Bench Guitar", {"profile": "Bench Guitar", "pickups": {"neck": {"shape": [0.0]}}})
+            self.assertEqual(saved["profile"], "Bench Guitar")
+            loaded = store.get("bench guitar")
+            self.assertIsNotNone(loaded)
+            self.assertIn("neck", loaded["pickups"])
+            self.assertTrue(store.delete("BENCH GUITAR"))
+            self.assertIsNone(store.get("Bench Guitar"))
+
+    def test_readout_model_store_requires_a_profile_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ReadoutModelStore(Path(directory))
+            with self.assertRaises(ValueError):
+                store.save("", {"pickups": {}})
 
     def test_corrupt_profiles_are_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:

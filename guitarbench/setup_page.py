@@ -6,7 +6,14 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import catalog
-from .models import COIL_SPLIT_MODES, GuitarConfig, PickupConfig, SelectorPosition
+from .models import (
+    COIL_SPLIT_MODES,
+    VARICOIL_SCOPES,
+    VARICOIL_ZERO_ENDS,
+    GuitarConfig,
+    PickupConfig,
+    SelectorPosition,
+)
 from . import theme
 from .theme import COLORS
 from .widgets import Card, GuitarDiagram, PageHeader, ScrollFrame
@@ -26,6 +33,16 @@ class SetupPage(ttk.Frame):
             "Per-pickup switches": "individual",
         }
         self._split_label_by_value = {value: key for key, value in self._split_by_label.items()}
+        self._varicoil_scope_by_label = {
+            "Shared knob (all targeted pickups)": "shared",
+            "One knob per pickup": "per_pickup",
+        }
+        self._varicoil_scope_label_by_value = {value: key for key, value in self._varicoil_scope_by_label.items()}
+        self._varicoil_zero_by_label = {
+            "0 = full humbucker": "humbucker",
+            "0 = split / single-like": "split",
+        }
+        self._varicoil_zero_label_by_value = {value: key for key, value in self._varicoil_zero_by_label.items()}
         self._body_by_label = {label: key for key, label in catalog.BODY_STYLES.items()}
         self._body_label_by_value = {key: label for key, label in catalog.BODY_STYLES.items()}
 
@@ -146,6 +163,49 @@ class SetupPage(ttk.Frame):
         ttk.Combobox(split_row, textvariable=self.split_var, state="readonly", values=tuple(self._split_by_label), width=23).pack(side="left", padx=(9, 0))
         ttk.Label(split_row, text="Only dual-coil pickups receive a split test.", style="PanelMuted.TLabel").pack(side="left", padx=(15, 0))
 
+        varicoil_row = ttk.Frame(controls, style="Panel.TFrame")
+        varicoil_row.pack(fill="x", pady=(9, 0))
+        ttk.Label(varicoil_row, text="VariCoil scope", style="Panel.TLabel").pack(side="left")
+        self.varicoil_scope_var = tk.StringVar(
+            value=self._varicoil_scope_label_by_value.get(self._config.varicoil_scope, "Shared knob (all targeted pickups)")
+        )
+        ttk.Combobox(
+            varicoil_row,
+            textvariable=self.varicoil_scope_var,
+            state="readonly",
+            values=tuple(self._varicoil_scope_by_label),
+            width=29,
+        ).pack(side="left", padx=(9, 14))
+        ttk.Label(varicoil_row, text="Zero end", style="Panel.TLabel").pack(side="left")
+        self.varicoil_zero_var = tk.StringVar(
+            value=self._varicoil_zero_label_by_value.get(self._config.varicoil_zero, "0 = full humbucker")
+        )
+        ttk.Combobox(
+            varicoil_row,
+            textvariable=self.varicoil_zero_var,
+            state="readonly",
+            values=tuple(self._varicoil_zero_by_label),
+            width=21,
+        ).pack(side="left", padx=(9, 14))
+        ttk.Label(varicoil_row, text="Sweep points", style="Panel.TLabel").pack(side="left")
+        self.varicoil_steps_var = tk.StringVar(value=str(self._config.varicoil_steps))
+        ttk.Combobox(
+            varicoil_row,
+            textvariable=self.varicoil_steps_var,
+            state="readonly",
+            values=tuple(str(value) for value in range(3, 12)),
+            width=4,
+        ).pack(side="left", padx=(9, 0))
+        ttk.Label(
+            controls,
+            text=(
+                "The VariCoil sweep runs on every splittable pickup unless the profile lists explicit "
+                "varicoil_targets. Six points catch mid-span dead spots; three is enough for a quick check."
+            ),
+            style="PanelMuted.TLabel",
+            wraplength=720,
+        ).pack(anchor="w", pady=(7, 0))
+
         selector_card = Card(content)
         selector_card.pack(fill="x", pady=(0, 12))
         selector_header = ttk.Frame(selector_card, style="Panel.TFrame")
@@ -183,11 +243,24 @@ class SetupPage(ttk.Frame):
         for position, row in zip(ids, self._pickup_rows):
             kind = self._kind_by_label.get(row["kind_var"].get(), "humbucker")
             raw_dc = row["dc_var"].get().strip()
+            raw_split = row["dc_split_var"].get().strip()
             try:
                 resistance = float(raw_dc.replace(",", ".")) if raw_dc else None
             except ValueError:
                 resistance = None
-            pickups.append(PickupConfig(id=position, position=position, kind=kind, dc_resistance=resistance))
+            try:
+                split_resistance = float(raw_split.replace(",", ".")) if raw_split else None
+            except ValueError:
+                split_resistance = None
+            pickups.append(
+                PickupConfig(
+                    id=position,
+                    position=position,
+                    kind=kind,
+                    dc_resistance=resistance,
+                    dc_resistance_split=split_resistance,
+                )
+            )
         return pickups
 
     def set_config(self, config: GuitarConfig, update_controller: bool = True):
@@ -203,6 +276,13 @@ class SetupPage(ttk.Frame):
         self.split_var.set(self._split_label_by_value.get(self._config.coil_split, "None"))
         self.varicoil_switch_var.set(self._config.varicoil_switch)
         self.varicoil_knob_var.set(self._config.varicoil_knob)
+        self.varicoil_scope_var.set(
+            self._varicoil_scope_label_by_value.get(self._config.varicoil_scope, "Shared knob (all targeted pickups)")
+        )
+        self.varicoil_zero_var.set(
+            self._varicoil_zero_label_by_value.get(self._config.varicoil_zero, "0 = full humbucker")
+        )
+        self.varicoil_steps_var.set(str(self._config.varicoil_steps))
         self.phase_var.set(self._config.phase_switch)
         self.series_var.set(self._config.series_parallel_switch)
         self._build_pickup_rows(self._config.pickups)
@@ -242,10 +322,23 @@ class SetupPage(ttk.Frame):
             kind_combo.grid(row=0, column=1, sticky="w", padx=(0, 12))
             ttk.Label(frame, text="DC resistance (kohm)", style="PanelMuted.TLabel").grid(row=0, column=2, padx=(4, 5))
             dc_var = tk.StringVar(value=f"{pickup.dc_resistance:g}" if pickup.dc_resistance else "")
-            ttk.Entry(frame, textvariable=dc_var, width=9).grid(row=0, column=3, sticky="w")
-            property_label = ttk.Label(frame, text="", style="PanelMuted.TLabel", width=22)
-            property_label.grid(row=0, column=4, sticky="w", padx=(12, 0))
-            self._pickup_rows.append({"frame": frame, "kind_var": kind_var, "dc_var": dc_var, "property": property_label})
+            ttk.Entry(frame, textvariable=dc_var, width=8).grid(row=0, column=3, sticky="w")
+            ttk.Label(frame, text="split", style="PanelMuted.TLabel").grid(row=0, column=4, padx=(7, 4))
+            dc_split_var = tk.StringVar(
+                value=f"{pickup.dc_resistance_split:g}" if pickup.dc_resistance_split else ""
+            )
+            ttk.Entry(frame, textvariable=dc_split_var, width=8).grid(row=0, column=5, sticky="w")
+            property_label = ttk.Label(frame, text="", style="PanelMuted.TLabel", width=19)
+            property_label.grid(row=0, column=6, sticky="w", padx=(10, 0))
+            self._pickup_rows.append(
+                {
+                    "frame": frame,
+                    "kind_var": kind_var,
+                    "dc_var": dc_var,
+                    "dc_split_var": dc_split_var,
+                    "property": property_label,
+                }
+            )
 
             def update_kind(_event=None, var=kind_var, label=property_label):
                 kind = self._kind_by_label.get(var.get(), "other")
@@ -308,6 +401,10 @@ class SetupPage(ttk.Frame):
             coil_split=self._split_by_label.get(self.split_var.get(), "none"),
             varicoil_switch=self.varicoil_switch_var.get(),
             varicoil_knob=self.varicoil_knob_var.get(),
+            varicoil_scope=self._varicoil_scope_by_label.get(self.varicoil_scope_var.get(), "shared"),
+            varicoil_targets=list(self._config.varicoil_targets),
+            varicoil_zero=self._varicoil_zero_by_label.get(self.varicoil_zero_var.get(), "humbucker"),
+            varicoil_steps=int(self.varicoil_steps_var.get() or 6),
             phase_switch=self.phase_var.get(),
             series_parallel_switch=self.series_var.get(),
             notes=self.notes_text.get("1.0", "end").strip(),

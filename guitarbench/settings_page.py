@@ -33,10 +33,15 @@ class SettingsPage(ttk.Frame):
         self.rate.grid(row=1, column=1, sticky="w", padx=(24, 0), pady=7)
         ttk.Label(audio, text="Capture length", style="Panel.TLabel").grid(row=2, column=0, sticky="w", pady=7)
         self.duration_var = tk.StringVar()
-        self.duration = ttk.Spinbox(audio, from_=0.6, to=4.0, increment=0.2, textvariable=self.duration_var, width=23)
+        self.duration = ttk.Spinbox(audio, from_=0.6, to=10.0, increment=0.2, textvariable=self.duration_var, width=23)
         self.duration.grid(row=2, column=1, sticky="w", padx=(24, 0), pady=7)
-        ttk.Label(audio, text="seconds per step - 1.2-1.8 seconds works well for most tests", style="PanelMuted.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 12))
-        ttk.Button(audio, text="Apply audio settings", style="Accent.TButton", command=self.apply).grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(audio, text="seconds per step - longer captures (4-6 s) average out the pick attack for steadier readings", style="PanelMuted.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        ttk.Label(audio, text="Takes per step", style="Panel.TLabel").grid(row=4, column=0, sticky="w", pady=7)
+        self.takes_var = tk.StringVar()
+        self.takes = ttk.Spinbox(audio, from_=1, to=5, increment=1, textvariable=self.takes_var, width=23)
+        self.takes.grid(row=4, column=1, sticky="w", padx=(24, 0), pady=7)
+        ttk.Label(audio, text="Repeating a step and averaging the takes reduces the effect of a varied pick attack.", style="PanelMuted.TLabel").grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        ttk.Button(audio, text="Apply audio settings", style="Accent.TButton", command=self.apply).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         storage = Card(container)
         storage.pack(fill="x", pady=(0, 12))
@@ -57,6 +62,7 @@ class SettingsPage(ttk.Frame):
         settings = self.controller.settings
         self.rate_var.set(f"{settings.sample_rate} Hz")
         self.duration_var.set(f"{settings.capture_duration:.1f}")
+        self.takes_var.set(str(settings.capture_takes))
         self.path_label.configure(text=str(self.controller.settings_store.directory))
         errors = getattr(self.controller.audio, "last_errors", [])
         if errors:
@@ -70,10 +76,14 @@ class SettingsPage(ttk.Frame):
         try:
             rate = int(self.rate_var.get().split()[0])
             duration = float(self.duration_var.get())
+            takes = int(self.takes_var.get())
         except ValueError:
-            messagebox.showwarning("Invalid capture length", "Enter a capture length from 0.6 to 4.0 seconds.")
+            messagebox.showwarning("Invalid capture length", "Enter a capture length from 0.6 to 10.0 seconds and 1-5 takes.")
             return
-        if rate not in {22050, 44100, 48000, 96000} or not math.isfinite(duration) or not 0.6 <= duration <= 4.0:
-            messagebox.showwarning("Invalid audio settings", "Choose a supported sample rate and a capture length from 0.6 to 4.0 seconds.")
+        if rate not in {22050, 44100, 48000, 96000} or not math.isfinite(duration) or not 0.6 <= duration <= 10.0:
+            messagebox.showwarning("Invalid audio settings", "Choose a supported sample rate and a capture length from 0.6 to 10.0 seconds.")
             return
-        self.controller.apply_settings(rate, duration)
+        if not 1 <= takes <= 5:
+            messagebox.showwarning("Invalid takes", "Choose between 1 and 5 takes per step.")
+            return
+        self.controller.apply_settings(rate, duration, takes)
