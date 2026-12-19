@@ -36,7 +36,7 @@ def _round_rect(canvas: tk.Canvas, x0: float, y0: float, x1: float, y1: float, r
 
 
 class PageHeader(ttk.Frame):
-    def __init__(self, master, title: str, subtitle: str, kicker: str | None = None):
+    def __init__(self, master, title: str, subtitle: str, kicker: str | None = None, wraplength: int = 820):
         super().__init__(master)
         self.columnconfigure(0, weight=1)
         row = 0
@@ -51,7 +51,7 @@ class PageHeader(ttk.Frame):
             row=row, column=0, sticky="w", pady=(10, 8)
         )
         row += 1
-        ttk.Label(self, text=subtitle, style="PageSubtitle.TLabel", wraplength=820).grid(
+        ttk.Label(self, text=subtitle, style="PageSubtitle.TLabel", wraplength=wraplength).grid(
             row=row, column=0, sticky="w"
         )
 

@@ -325,37 +325,38 @@ class ComparePage(ttk.Frame):
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        self.rowconfigure(2, weight=1)
+
+        header_row = tk.Frame(self, bg=COLORS["bg"])
+        header_row.grid(row=0, column=0, sticky="ew", padx=28, pady=(18, 10))
+        header_row.columnconfigure(0, weight=1)
         PageHeader(
-            self,
+            header_row,
             "Audio compare",
             "Compare two to ten recordings side by side, see what actually differs, then confirm it with a blind listening test.",
             kicker="Audio comparison  /  Multi-recording analysis",
-        ).grid(row=0, column=0, sticky="ew", padx=(28, 28), pady=(18, 6))
+            wraplength=430,
+        ).grid(row=0, column=0, sticky="w")
 
         project_bar = tk.Frame(
-            self, bg=COLORS["panel"], highlightthickness=1,
-            highlightbackground=COLORS["border"], padx=14, pady=7,
+            header_row, bg=COLORS["panel"], highlightthickness=1,
+            highlightbackground=COLORS["border"], padx=12, pady=8,
         )
-        project_bar.grid(row=1, column=0, sticky="ew", padx=28, pady=(0, 10))
+        project_bar.grid(row=0, column=1, sticky="ne", padx=(16, 0), pady=(2, 0))
         tk.Label(
             project_bar, text="PROJECT", bg=COLORS["panel"], fg=COLORS["accent"],
             font=(theme.FONT, 8, "bold"),
         ).pack(side="left", padx=(0, 8))
         self.project_name_var = tk.StringVar(value=self.project.name)
-        name_entry = ttk.Entry(project_bar, textvariable=self.project_name_var, width=32)
+        name_entry = ttk.Entry(project_bar, textvariable=self.project_name_var, width=24)
         name_entry.pack(side="left")
         name_entry.bind("<FocusOut>", self._on_project_name)
         name_entry.bind("<Return>", self._on_project_name)
         ttk.Button(project_bar, text="Save", command=self._save_project).pack(side="left", padx=(8, 2))
         ttk.Button(project_bar, text="Load", command=self._load_project).pack(side="left", padx=2)
-        tk.Label(
-            project_bar, text="Original files are copied byte-for-byte and never modified.",
-            bg=COLORS["panel"], fg=COLORS["faint"], font=(theme.FONT, 9),
-        ).pack(side="right")
 
         rail = tk.Frame(self, bg=COLORS["bg"])
-        rail.grid(row=2, column=0, sticky="ew", padx=28, pady=(0, 10))
+        rail.grid(row=1, column=0, sticky="ew", padx=28, pady=(0, 10))
         for index in range(len(self.STEPS)):
             rail.columnconfigure(index, weight=1, uniform="step")
         self._step_buttons: dict[str, _StepButton] = {}
@@ -365,7 +366,7 @@ class ComparePage(ttk.Frame):
             self._step_buttons[key] = button
 
         self._step_host = tk.Frame(self, bg=COLORS["bg"])
-        self._step_host.grid(row=3, column=0, sticky="nsew", padx=28, pady=(0, 6))
+        self._step_host.grid(row=2, column=0, sticky="nsew", padx=28, pady=(0, 6))
         self._step_host.columnconfigure(0, weight=1)
         self._step_host.rowconfigure(0, weight=1)
         self._step_frames: dict[str, ScrollFrame] = {}
@@ -377,7 +378,7 @@ class ComparePage(ttk.Frame):
         self._build_report_step()
 
         footer = tk.Frame(self, bg=COLORS["bg"])
-        footer.grid(row=4, column=0, sticky="ew", padx=28, pady=(0, 10))
+        footer.grid(row=3, column=0, sticky="ew", padx=28, pady=(0, 10))
         tk.Label(footer, text="●", bg=COLORS["bg"], fg=COLORS["accent"], font=(theme.FONT, 8)).pack(side="left")
         self.status_var = tk.StringVar(value="Add at least two recordings to begin.")
         ttk.Label(footer, textvariable=self.status_var, style="Muted.TLabel").pack(side="left", padx=(6, 0))
